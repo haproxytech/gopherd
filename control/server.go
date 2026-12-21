@@ -172,9 +172,20 @@ func (cs *Server) acceptLoop() {
 		}
 		select {
 		case sem <- struct{}{}:
+			// Register the handler under cs.mu, and only while the server is
+			// open: Stop sets closed under the same lock before it waits, so
+			// every Add happens before that Wait or not at all.
+			cs.mu.Lock()
+			if cs.closed {
+				cs.mu.Unlock()
+				<-sem
+				_ = conn.Close()
+				return
+			}
 			cs.handlersWg.Go(func() {
 				cs.handleConn(conn, sem, streamSem)
 			})
+			cs.mu.Unlock()
 		default:
 			// At capacity.
 			_ = conn.Close()

@@ -528,6 +528,53 @@ func TestStopWaitsForInFlightHandlers(t *testing.T) {
 	}
 }
 
+// TestStopRacingNewConnections pins that a connection accepted while Stop
+// runs never gets a handler after Stop has returned. Registering that handler
+// concurrently with Stop's Wait either lets it run after Stop (the hazard
+// above) or panics with "WaitGroup is reused before previous Wait has
+// returned".
+func TestStopRacingNewConnections(t *testing.T) {
+	t.Parallel()
+	for round := range 200 {
+		cs := NewServer(Config{SocketPath: testSocket(t)})
+		var stopReturned, lateCall atomic.Bool
+		cs.StatusFn = func(string) (string, error) {
+			if stopReturned.Load() {
+				lateCall.Store(true)
+			}
+			return "svc1: running (pid 42)", nil
+		}
+		if err := cs.Start(); err != nil {
+			t.Fatalf("round %d: start: %v", round, err)
+		}
+
+		var clients sync.WaitGroup
+		for range 8 {
+			clients.Go(func() {
+				for {
+					conn, err := net.Dial("unix", cs.SocketPath)
+					if err != nil {
+						return // listener closed: Stop is under way
+					}
+					fmt.Fprintf(conn, "status svc1\n")
+					io.Copy(io.Discard, conn) //nolint:errcheck
+					conn.Close()
+				}
+			})
+		}
+		time.Sleep(2 * time.Millisecond)
+		cs.Stop()
+		stopReturned.Store(true)
+		// A client whose connection was accepted reads until its handler
+		// answers or the connection is closed, so once every client is back,
+		// any late handler has already run.
+		clients.Wait()
+		if lateCall.Load() {
+			t.Fatalf("round %d: a command handler ran after Stop() returned", round)
+		}
+	}
+}
+
 // TestStopIsIdempotent pins that a second Stop is harmless. Stop runs both from
 // the shutdown path and from a defer, so a double call is the normal case, and
 // closing the done channel twice would panic instead of shutting down.
