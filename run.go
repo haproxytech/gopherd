@@ -282,7 +282,16 @@ func run(entrypointArgs []string) int {
 			}
 			if err == syscall.ECHILD {
 				if d.shuttingDown.Load() {
-					break
+					// A restart can fork after this Wait4 found no children.
+					// startService checks shuttingDown under d.mu, so once
+					// pidMap is empty under d.mu no child can follow.
+					d.mu.Lock()
+					anyRunning := len(d.pidMap) > 0
+					d.mu.Unlock()
+					if !anyRunning {
+						break
+					}
+					continue
 				}
 				// A restart is in flight: wait for the handler to fork (childStarted)
 				// instead of busy-polling Wait4 for the whole backoff. The fallback
